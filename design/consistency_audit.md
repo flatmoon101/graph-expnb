@@ -92,3 +92,14 @@ Check, and list every mismatch with file and line:
 6. AGENTS.md does not contradict any design file.
 Answer "no mismatch" for a check that passes.
 ```
+
+
+6. Design refinements after m2-design-freeze
+
+Every change to design/ after the tag gets its own "design: ..." commit and is listed here and in the
+reflection report (AGENTS.md section 6).
+
+| Id | Phase | Change | Why |
+|---|---|---|---|
+| D-01 | 3 | 04_class_diagram.puml: added the private helpers that raise a domain error. ExperimentNode: _clean_name, _to_metric, _as_text. Project: _clean_name, _as_text. SearchQuery: _parse_ranking, _parse_statuses, _parse_flag, _parse_condition. NodeStorageRepository: _safe_id, _safe_filename. _atomic_write now takes data: bytes instead of text: str. | AGENTS.md section 0 point 4 says a private helper that enforces a guard or rule must be in the diagram. When the domain code was planned, these input checks (INV-11, INV-12, PR-06, UC-06 2a) needed helpers the frozen diagram did not list. _atomic_write must also write attachments, which are bytes, so PR-05 (safe writes) holds for every file. scripts/uml_audit.py now flags any unmodeled private method that raises a domain error, so this cannot drift again. |
+

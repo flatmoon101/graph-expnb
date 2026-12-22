@@ -3,7 +3,8 @@
 ' 04 - Class Diagram: Graph-Based Experimenters' Notebook
 ' The only source of domain class names, attributes and method signatures
 ' for src/domain/ (see AGENTS.md). Private helpers ("_name") are listed
-' only when they enforce a guard or rule.
+' only when they enforce a guard or rule, i.e. every private method that
+' raises a domain error (refinement D-01, after m2-design-freeze).
 ' Core classes (03_crc_cards.md): Project, ExperimentGraph, ExperimentNode,
 ' GraphSearchEngine, NodeStorageRepository, ResultTemplate, NotebookService.
 ' Helpers: NodeStatus, SearchQuery, Condition, Ranking, values, errors.
@@ -39,6 +40,8 @@ package "src.domain" {
     + set_description(text: str) : None
     + archive() : None
     + unarchive() : None
+    - {static} _clean_name(value: Any) : str
+    - {static} _as_text(value: Any) : str
   }
 
   class ExperimentNode <<Information Holder>> {
@@ -90,6 +93,10 @@ package "src.domain" {
     - _require_source(event: str, *allowed: NodeStatus) : None
     - _require_parameters_editable() : None
     - _require_results_editable() : None
+    .. value checks (INV-11, INV-12) ..
+    - {static} _clean_name(value: Any, what: str) : str
+    - {static} _to_metric(value: Any) : float
+    - {static} _as_text(value: Any, what: str) : str
   }
 
   class ExperimentGraph <<Information Holder / Structurer>> {
@@ -133,6 +140,11 @@ package "src.domain" {
     --
     + {static} parse(text: str) : SearchQuery
     + metric_names() : list[str]
+    .. UC-06 2a: refuse malformed terms ..
+    - {static} _parse_ranking(term: str) : Ranking
+    - {static} _parse_statuses(raw: str) : set[NodeStatus]
+    - {static} _parse_flag(raw: str) : bool
+    - {static} _parse_condition(body: str, term: str) : Condition
   }
 
   class Condition <<value object>> {
@@ -183,7 +195,9 @@ package "src.domain" {
     + delete_attachment(project_id: str, node_id: str, filename: str) : None
     + attachment_path(project_id: str, node_id: str, filename: str) : Path
     --
-    - _atomic_write(path: Path, text: str) : None
+    - {static} _atomic_write(path: Path, data: bytes) : None
+    - {static} _safe_id(identifier: str) : str
+    - {static} _safe_filename(filename: str) : str
   }
 
   class NotebookService <<Controller>> {
