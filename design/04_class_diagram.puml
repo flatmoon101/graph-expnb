@@ -1,0 +1,379 @@
+@startuml 04_class_diagram
+' =====================================================================
+' 04 - Class Diagram: Graph-Based Experimenters' Notebook
+' The only source of domain class names, attributes and method signatures
+' for src/domain/ (see AGENTS.md). Private helpers ("_name") are listed
+' only when they enforce a guard or rule.
+' Core classes (03_crc_cards.md): Project, ExperimentGraph, ExperimentNode,
+' GraphSearchEngine, NodeStorageRepository, ResultTemplate, NotebookService.
+' Helpers: NodeStatus, SearchQuery, Condition, Ranking, values, errors.
+' =====================================================================
+title Experimenters' Notebook - Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam shadowing false
+hide empty members
+
+package "src.domain" {
+
+  enum NodeStatus <<enumeration>> {
+    PLANNED
+    IN_PROGRESS
+    COMPLETED
+    ABANDONED
+    --
+    + can_transition_to(target: NodeStatus) : bool
+  }
+
+  class Project <<Information Holder>> {
+    + project_id : str {readOnly}
+    + name : str {readOnly}
+    + description : str {readOnly}
+    + archived : bool {readOnly}
+    + created_at : datetime {readOnly}
+    + graph : ExperimentGraph {readOnly}
+    --
+    + Project(project_id: str, name: str, *, description: str = '', archived: bool = False, created_at: datetime | None = None, graph: ExperimentGraph | None = None)
+    + rename(name: str) : None
+    + set_description(text: str) : None
+    + archive() : None
+    + unarchive() : None
+  }
+
+  class ExperimentNode <<Information Holder>> {
+    + node_id : str {readOnly}
+    + title : str {readOnly}
+    + status : NodeStatus {readOnly}
+    + created_at : datetime {readOnly}
+    + executed_at : datetime | None {readOnly}
+    + parameters : dict[str, Any] {readOnly copy}
+    + results : dict[str, float] {readOnly copy}
+    + result_template : str | None {readOnly}
+    + result_table : str {readOnly}
+    + result_notes : str {readOnly}
+    + notes : str {readOnly}
+    + attachments : list[str] {readOnly copy}
+    + archived : bool {readOnly}
+    + parent_ids : list[str] {readOnly copy}
+    + child_ids : list[str] {readOnly copy}
+    --
+    + ExperimentNode(node_id: str, title: str, *, status: NodeStatus = PLANNED, parameters: Mapping | None = None, results: Mapping | None = None, result_template: str | None = None, result_table: str = '', result_notes: str = '', notes: str = '', attachments: Iterable[str] | None = None, archived: bool = False, parent_ids: Iterable[str] | None = None, created_at: datetime | None = None, executed_at: datetime | None = None)
+    .. lifecycle (state machine, see 05_state_diagram) ..
+    + start() : None
+    + complete() : None
+    + abandon() : None
+    + reopen() : None
+    + replan() : None
+    .. editing (guards G2, G3) ..
+    + rename(title: str) : None
+    + set_parameter(key: str, value: Any) : None
+    + remove_parameter(key: str) : None
+    + record_metric(name: str, value: float | str) : None
+    + remove_metric(name: str) : None
+    + set_result_template(name: str | None) : None
+    + set_result_table(text: str) : None
+    + set_result_notes(text: str) : None
+    + set_notes(text: str) : None
+    + add_attachment(filename: str) : None
+    + remove_attachment(filename: str) : None
+    + archive() : None
+    + unarchive() : None
+    .. lineage ..
+    + branch_child(child_id: str, title: str, inherit_keys: Iterable[str] | None = None) : ExperimentNode
+    + link_parent(parent_id: str) : None
+    + unlink_parent(parent_id: str) : None
+    + link_child(child_id: str) : None
+    + unlink_child(child_id: str) : None
+    .. guards ..
+    - _transition(target: NodeStatus) : None
+    - _require_source(event: str, *allowed: NodeStatus) : None
+    - _require_parameters_editable() : None
+    - _require_results_editable() : None
+  }
+
+  class ExperimentGraph <<Information Holder / Structurer>> {
+    - _nodes : dict[str, ExperimentNode]
+    - _search_engine : GraphSearchEngine
+    --
+    + ExperimentGraph(nodes: Iterable[ExperimentNode] = (), search_engine: GraphSearchEngine | None = None)
+    + get(node_id: str) : ExperimentNode
+    + has_node(node_id: str) : bool
+    + nodes() : list[ExperimentNode]
+    + edges() : list[tuple[str, str]]
+    + visible_edges() : list[tuple[str, str]]
+    + roots() : list[ExperimentNode]
+    + next_node_id() : str
+    + add_node(node: ExperimentNode) : None
+    + create_node(title: str, parameters: Mapping | None = None, parent_ids: Iterable[str] = ()) : ExperimentNode
+    + branch(parent_id: str, title: str, inherit_keys: Iterable[str] | None = None) : ExperimentNode
+    + link(parent_id: str, child_id: str) : None
+    + unlink(parent_id: str, child_id: str) : None
+    + remove_node(node_id: str) : list[str]
+    + ancestors(node_id: str) : set[str]
+    + descendants(node_id: str) : set[str]
+    + search(query: SearchQuery) : list[ExperimentNode]
+    - _find_path(start_id: str, goal_id: str) : list[str] | None
+    - _assert_acyclic() : None
+  }
+
+  class GraphSearchEngine <<Service Provider>> {
+    + search(nodes: Iterable[ExperimentNode], query: SearchQuery) : list[ExperimentNode]
+    + matches(node: ExperimentNode, query: SearchQuery) : bool
+    - _best(nodes: list[ExperimentNode], ranking: Ranking) : list[ExperimentNode]
+  }
+
+  class SearchQuery <<value object>> {
+    + statuses : frozenset[NodeStatus]
+    + metric_conditions : tuple[Condition, ...]
+    + parameter_conditions : tuple[Condition, ...]
+    + keywords : tuple[str, ...]
+    + include_archived : bool
+    + ranking : Ranking | None
+    --
+    + {static} parse(text: str) : SearchQuery
+    + metric_names() : list[str]
+  }
+
+  class Condition <<value object>> {
+    + key : str
+    + operator : str
+    + value : Any
+    + {static} OPERATORS : tuple[str, ...]
+    --
+    + evaluate(actual: Any) : bool
+  }
+
+  class Ranking <<value object>> {
+    + metric : str
+    + direction : str
+    --
+    + describe() : str
+    + {static} lower_is_better(metric: str) : bool
+  }
+
+  class ResultTemplate <<Information Holder>> {
+    + name : str
+    + metric_names : tuple[str, ...]
+    + description : str
+    --
+    + {static} defaults() : list[ResultTemplate]
+    + missing_metrics(results: Mapping[str, float]) : list[str]
+  }
+
+  class NodeStorageRepository <<Service Provider>> {
+    + root : Path {readOnly}
+    --
+    + NodeStorageRepository(root: str | Path)
+    .. projects ..
+    + list_project_ids() : list[str]
+    + load_project(project_id: str) : Project
+    + save_project(project: Project) : Path
+    + delete_project(project_id: str) : None
+    .. experiments ..
+    + load_graph(project_id: str) : ExperimentGraph
+    + save_node(project_id: str, node: ExperimentNode) : Path
+    + delete_node(project_id: str, node_id: str) : None
+    + node_path(project_id: str, node_id: str) : Path
+    + to_markdown(node: ExperimentNode) : str
+    + from_markdown(text: str) : ExperimentNode
+    .. templates and attachments ..
+    + load_templates() : list[ResultTemplate]
+    + save_attachment(project_id: str, node_id: str, filename: str, data: bytes) : str
+    + delete_attachment(project_id: str, node_id: str, filename: str) : None
+    + attachment_path(project_id: str, node_id: str, filename: str) : Path
+    --
+    - _atomic_write(path: Path, text: str) : None
+  }
+
+  class NotebookService <<Controller>> {
+    - _repository : NodeStorageRepository
+    - _projects : dict[str, Project]
+    - _templates : list[ResultTemplate]
+    --
+    + NotebookService(repository: NodeStorageRepository)
+    + {static} open(root: str | Path) : NotebookService
+    .. UC-04 Manage Projects ..
+    + list_projects(include_archived: bool = False) : list[Project]
+    + get_project(project_id: str) : Project
+    + create_project(name: str, description: str = '') : Project
+    + rename_project(project_id: str, name: str) : None
+    + set_project_description(project_id: str, text: str) : None
+    + archive_project(project_id: str) : None
+    + unarchive_project(project_id: str) : None
+    + delete_project(project_id: str) : None
+    .. queries ..
+    + list_experiments(project_id: str, include_archived: bool = False) : list[ExperimentNode]
+    + get_experiment(project_id: str, node_id: str) : ExperimentNode
+    + edges(project_id: str, include_archived: bool = False) : list[tuple[str, str]]
+    + templates() : list[ResultTemplate]
+    .. UC-01 Plan Experiment ..
+    + create_experiment(project_id: str, title: str, parameters: Mapping | None = None, parent_ids: Iterable[str] = ()) : ExperimentNode
+    .. UC-02 Branch & Link Lineage ..
+    + branch_experiment(project_id: str, parent_id: str, title: str, inherit_keys: Iterable[str] | None = None) : ExperimentNode
+    + link_parent(project_id: str, child_id: str, parent_id: str) : None
+    + unlink_parent(project_id: str, child_id: str, parent_id: str) : None
+    .. UC-03 Run & Record Results ..
+    + rename_experiment(project_id: str, node_id: str, title: str) : None
+    + set_parameter(project_id: str, node_id: str, key: str, value: Any) : None
+    + remove_parameter(project_id: str, node_id: str, key: str) : None
+    + start_experiment(project_id: str, node_id: str) : None
+    + replan_experiment(project_id: str, node_id: str) : None
+    + record_metric(project_id: str, node_id: str, name: str, value: float | str) : None
+    + remove_metric(project_id: str, node_id: str, name: str) : None
+    + set_result_template(project_id: str, node_id: str, template_name: str | None) : None
+    + set_result_table(project_id: str, node_id: str, text: str) : None
+    + set_result_notes(project_id: str, node_id: str, text: str) : None
+    + set_notes(project_id: str, node_id: str, text: str) : None
+    + complete_experiment(project_id: str, node_id: str) : None
+    + abandon_experiment(project_id: str, node_id: str) : None
+    + reopen_experiment(project_id: str, node_id: str) : None
+    + add_attachment(project_id: str, node_id: str, filename: str, data: bytes) : str
+    + remove_attachment(project_id: str, node_id: str, filename: str) : None
+    + attachment_path(project_id: str, node_id: str, filename: str) : Path
+    .. UC-05 Archive or Delete Experiment ..
+    + archive_experiment(project_id: str, node_id: str) : None
+    + unarchive_experiment(project_id: str, node_id: str) : None
+    + delete_experiment(project_id: str, node_id: str) : list[str]
+    .. UC-06 Search Experiments ..
+    + search(project_id: str, text: str) : list[ExperimentNode]
+    + parse_search(text: str) : SearchQuery
+    --
+    - _graph(project_id: str) : ExperimentGraph
+    - _new_project_id(name: str) : str
+    - _require_unique_name(name: str, exclude: str | None = None) : None
+    - _coerce(value: Any) : Any
+  }
+
+  class values <<utility>> {
+    + {static} parse_scalar(text: str) : Any
+  }
+
+  package "errors" {
+    class NotebookError <<exception>>
+    class NodeNotFoundError <<exception>>
+    class ProjectNotFoundError <<exception>>
+    class ValidationError <<exception>>
+    class CycleDetectedError <<exception>> {
+      + path : list[str]
+    }
+    class StateGuardError <<exception>>
+    class InvalidTransitionError <<exception>> {
+      + current : NodeStatus
+      + target : NodeStatus | None
+      + event : str
+      + reason : str
+    }
+    class MissingResultsError <<exception>>
+    class EditNotAllowedError <<exception>>
+
+    NotebookError <|-- NodeNotFoundError
+    NotebookError <|-- ProjectNotFoundError
+    NotebookError <|-- ValidationError
+    NotebookError <|-- CycleDetectedError
+    NotebookError <|-- StateGuardError
+    StateGuardError <|-- InvalidTransitionError
+    StateGuardError <|-- MissingResultsError
+    StateGuardError <|-- EditNotAllowedError
+  }
+}
+
+package "src.ui" {
+  class NotebookApp <<Interfacer / NiceGUI>> {
+    - _service : NotebookService
+    - _project_id : str | None
+    - _selected_id : str | None
+    - _query_text : str
+    - _show_archived : bool
+    --
+    + NotebookApp(service: NotebookService, project_id: str | None = None)
+    + build() : None
+  }
+  class graph_view <<utility>> {
+    + {static} build_mermaid(nodes: list[ExperimentNode], edges: list[tuple[str, str]], selected_id: str | None, highlight_ids: set[str] | None, label_metrics: list[str] | None = None, match_note: str | None = None) : str
+  }
+}
+
+' ---------------- relationships ----------------
+Project "1" *-- "1" ExperimentGraph : owns >
+ExperimentGraph "1" *-- "0..*" ExperimentNode : owns >
+ExperimentNode "0..*" o.. "0..*" ExperimentNode : parent_ids / child_ids\n(by id, DAG)
+ExperimentNode --> NodeStatus : status
+ExperimentNode ..> ExperimentNode : <<create>> branch_child()
+ExperimentGraph "1" *-- "1" GraphSearchEngine : delegates search >
+GraphSearchEngine ..> SearchQuery : evaluates
+GraphSearchEngine ..> Condition : evaluate()
+GraphSearchEngine ..> Ranking : _best()
+SearchQuery "1" *-- "0..*" Condition
+SearchQuery "1" *-- "0..1" Ranking
+SearchQuery --> NodeStatus
+SearchQuery ..> values : parse_scalar()
+NodeStorageRepository ..> Project : <<create>> load_project()
+NodeStorageRepository ..> ExperimentGraph : <<create>> load_graph()
+NodeStorageRepository ..> ExperimentNode : to_markdown / from_markdown
+NodeStorageRepository ..> ResultTemplate : load_templates()
+NotebookService --> NodeStorageRepository : persists via >
+NotebookService ..> NodeStorageRepository : <<create>> open()
+NotebookService "1" --> "0..*" Project : manages >
+NotebookService ..> ExperimentGraph : coordinates via Project.graph >
+NotebookService --> "0..*" ResultTemplate : offers >
+NotebookService ..> SearchQuery : parse()
+NotebookService ..> values : parse_scalar()
+Project ..> ValidationError : raises
+ExperimentNode ..> StateGuardError : raises
+ExperimentNode ..> ValidationError : raises
+ExperimentGraph ..> CycleDetectedError : raises
+ExperimentGraph ..> NodeNotFoundError : raises
+ExperimentGraph ..> ValidationError : raises
+NodeStorageRepository ..> ValidationError : raises
+NotebookService ..> ProjectNotFoundError : raises
+NotebookService ..> ValidationError : raises
+NotebookApp --> NotebookService : delegates 100% of logic >
+NotebookApp ..> graph_view : renders DAG
+NotebookApp ..> NotebookError : catches & notifies
+
+note right of ExperimentNode
+  Guards and rules enforced here:
+  G1/INV-02  complete() needs >= 1 metric (MissingResultsError)
+  G2/INV-03/05  parameters editable only in PLANNED, IN_PROGRESS
+  G3/INV-05  metrics/table/template editable only in IN_PROGRESS
+  G4/INV-04  illegal move -> InvalidTransitionError
+             (_transition checks the table, _require_source the event)
+  G6/INV-13  replan() only while no metric and no result table;
+             clears result_template
+  INV-11 metrics are finite floats; INV-12 non-empty title
+  PR-10 constructor rejects COMPLETED without metrics
+        and PLANNED with results
+end note
+
+note bottom of ExperimentGraph
+  G5/INV-01 acyclic: link() refuses when _find_path(child_id, parent_id)
+  exists (the parent is the child itself or one of its descendants)
+  INV-07/PR-04 child_ids rebuilt from parent_ids in the constructor;
+  PR-09 dangling parent ids dropped, cycles refused (_assert_acyclic)
+  INV-08 remove_node() moves the children to the removed node's parents
+  INV-14 visible_edges(): archived nodes skipped, children linked to the
+         nearest non-archived ancestors; edges() = stored lineage
+end note
+
+note bottom of NodeStorageRepository
+  <root>/notebook.yaml                                  (shared result templates, PR-07)
+  <root>/projects/<project_id>/project.yaml             (PR-11)
+  <root>/projects/<project_id>/nodes/<node_id>.md       (YAML header + notes, PR-01..03)
+  <root>/projects/<project_id>/attachments/<node_id>/<file>   (PR-06)
+  PyYAML safe_load / safe_dump only; _atomic_write = temp file + os.replace (PR-05)
+end note
+
+note bottom of Ranking
+  UC-06 R1-R3: best:<metric> = highest value, or lowest when
+  lower_is_better(metric) (loss, error, time ...);
+  max: / min: set the direction explicitly
+end note
+
+note bottom of NotebookService
+  INV-15 project names unique ignoring case (_require_unique_name);
+  folder-safe id from the name (_new_project_id).
+  PR-05 saves every changed node right after the change.
+  Domain errors are passed to the UI unchanged.
+end note
+@enduml

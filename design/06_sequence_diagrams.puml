@@ -1,0 +1,490 @@
+' =====================================================================
+' 06 - Sequence Diagrams (one @startuml block per diagram)
+' Every message to a domain object uses an exact method name from
+' 04_class_diagram.puml. Step codes (1a, A2c, ...) refer to 02_use_cases.md.
+'   SD-00  Open notebook (load every project from its files)
+'   SD-01  UC-01 Plan Experiment
+'   SD-02  UC-02 A Branch Experiment
+'   SD-03  UC-03 Run & Record Results (guards G1, G2, G3, G4, G6)
+'   SD-04  UC-02 B/C Link / Unlink Parent (guard G5)
+'   SD-05  UC-05 Archive or Delete Experiment
+'   SD-06  UC-06 Search Experiments
+'   SD-07  UC-04 Manage Projects
+' =====================================================================
+
+@startuml SD-00_open_notebook
+title SD-00 - Open Notebook (load every project from its files)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant "NotebookApp\n(src/ui/app.py)" as App
+participant ":NotebookService" as Service
+participant ":NodeStorageRepository" as Repo
+participant ":ExperimentGraph" as Graph
+participant "node\n:ExperimentNode" as Node
+participant ":Project" as Project
+participant "graph_view" as View
+database "notebook folder" as FS
+
+Researcher -> App : launch (--notebook DIR)
+App -> Service : open(root)
+note right : static factory: the UI never\ncreates or touches the repository
+Service -> Repo ** : NodeStorageRepository(root)
+Service -> Service : NotebookService(repository)
+Service -> Repo : list_project_ids()
+loop each project_id
+  Service -> Repo : load_project(project_id)
+  Repo -> FS : read project.yaml (yaml.safe_load)
+  alt project_id != folder name / invalid YAML
+    Repo --> App : raise ValidationError (PR-11)
+  end
+  Repo -> Repo : load_graph(project_id)
+  loop each nodes/*.md
+    Repo -> FS : read text
+    Repo -> Repo : from_markdown(text)
+    note right : ExperimentNode(...) checks\nINV-02, INV-12, INV-13 (PR-10)
+  end
+  Repo -> Graph ** : ExperimentGraph(nodes)
+  Graph -> Graph : drop dangling parent ids (PR-09)
+  loop each node, each parent_id of it (PR-04)
+    Graph -> Node : link_child(child_id)
+    note right : called on the parent node;\nchild_ids are never read from files
+  end
+  Graph -> Graph : _assert_acyclic()
+  alt cycle found in hand-edited files
+    Graph --> App : raise CycleDetectedError(path)
+    App --> Researcher : error page naming the cycle
+  end
+  Repo -> Project ** : Project(project_id, name, ..., graph=graph)
+  Repo --> Service : project
+end
+Service -> Repo : load_templates()
+Repo -> FS : read or create notebook.yaml (PR-07)
+Repo --> Service : list[ResultTemplate]
+Service --> App : service
+App -> Service : list_projects()
+App -> Service : list_experiments(project_id, include_archived)
+App -> Service : edges(project_id, include_archived)
+App -> View : build_mermaid(nodes, edges, selected_id, highlight_ids)
+View --> App : mermaid text
+App --> Researcher : project switcher + graph coloured by status
+@enduml
+
+@startuml SD-01_plan_experiment
+title SD-01 - UC-01 Plan Experiment (root, or several parents to combine ideas)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant ":Project" as Project
+participant ":ExperimentGraph" as Graph
+participant "parent\n:ExperimentNode" as Parent
+participant "node\n:ExperimentNode" as Node
+participant ":NodeStorageRepository" as Repo
+
+Researcher -> App : New Experiment (title, parents, name/value rows)
+App -> Service : create_experiment(project_id, title, parameters, parent_ids)
+Service -> Service : _coerce(value) for each parameter\n(text -> parse_scalar)
+Service -> Service : _graph(project_id)
+Service -> Project : graph
+note right : unknown project_id ->\nProjectNotFoundError (UC-04 2b)
+Service -> Graph : create_node(title, parameters, parent_ids)
+loop each parent_id
+  Graph -> Graph : get(parent_id)
+  alt parent missing (2b)
+    Graph --> App : raise NodeNotFoundError
+    App --> Researcher : ui.notify(error); nothing created
+  end
+end
+Graph -> Graph : next_node_id()
+Graph -> Node ** : ExperimentNode(node_id, title, parameters=..., parent_ids=...)
+alt title empty (1a) / parameter name empty (3b)
+  Node --> App : raise ValidationError
+  App --> Researcher : ui.notify(error); dialog stays open
+end
+Graph -> Graph : add_node(node)
+loop each parent_id
+  Graph -> Parent : link_child(node_id)
+end
+Graph --> Service : node (status = PLANNED)
+Service -> Repo : save_node(project_id, node)
+Service --> App : node
+App --> Researcher : node selected, graph redrawn (grey = PLANNED)
+@enduml
+
+@startuml SD-02_branch_experiment
+title SD-02 - UC-02 A Branch Experiment (the researcher picks the parameters to keep)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant ":ExperimentGraph" as Graph
+participant "parent\n:ExperimentNode" as Parent
+participant "child\n:ExperimentNode" as Child
+participant ":NodeStorageRepository" as Repo
+
+Researcher -> App : Branch Experiment (title, ticked parameter names)
+App -> Service : branch_experiment(project_id, parent_id, title, inherit_keys)
+Service -> Service : _graph(project_id)
+Service -> Graph : branch(parent_id, title, inherit_keys)
+Graph -> Graph : get(parent_id)
+alt parent missing (A4a)
+  Graph --> App : raise NodeNotFoundError
+end
+Graph -> Graph : next_node_id()
+Graph -> Parent : branch_child(child_id, title, inherit_keys)
+alt a ticked name is not a parameter of the parent (A2c)
+  Parent --> App : raise ValidationError("unknown parameter")
+  App --> Researcher : ui.notify(error); nothing created
+else valid names (None = all)
+  Parent -> Child ** : ExperimentNode(child_id, title,\nparameters=subset, parent_ids=[parent_id])
+  note right : PLANNED, no results (INV-09).\nThe parent is not changed,\nalso when it is COMPLETED (A5a).
+  Parent --> Graph : child
+  Graph -> Graph : add_node(child)
+  Graph -> Parent : link_child(child_id)
+  Graph --> Service : child
+  Service -> Repo : save_node(project_id, child)
+  note right : only the child's file is written;\nchild_ids are never stored (PR-04)
+  Service --> App : child
+  App --> Researcher : child selected, graph redrawn
+end
+@enduml
+
+@startuml SD-03_run_and_record
+title SD-03 - UC-03 Run & Record Results (guards G1, G2, G3, G4, G6)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant ":ExperimentGraph" as Graph
+participant "node\n:ExperimentNode" as Node
+participant "NodeStatus" as Status
+participant ":NodeStorageRepository" as Repo
+
+== Start (step 1) ==
+Researcher -> App : press Start
+App -> Service : start_experiment(project_id, node_id)
+Service -> Graph : get(node_id)
+Service -> Node : start()
+Node -> Node : _require_source("start", PLANNED)
+Node -> Node : _transition(IN_PROGRESS)
+Node -> Status : can_transition_to(IN_PROGRESS)
+alt not PLANNED, e.g. COMPLETED (7f)
+  Node --> App : raise InvalidTransitionError  [G4]
+else
+  Service -> Repo : save_node(project_id, node)
+end
+
+== Back to planned (1d / 1e) ==
+Researcher -> App : press Back to planned
+App -> Service : replan_experiment(project_id, node_id)
+Service -> Graph : get(node_id)
+Service -> Node : replan()
+Node -> Node : _require_source("replan", IN_PROGRESS, ABANDONED)
+note right : COMPLETED or PLANNED ->\nInvalidTransitionError [G4]
+alt a metric or a result table is recorded (1e)
+  Node --> App : raise InvalidTransitionError("remove the recorded\nmetrics and result table first")  [G6]
+  App --> Researcher : message; status unchanged
+else
+  Node -> Node : _transition(PLANNED)
+  Node -> Node : result_template = None
+  Service -> Repo : save_node(project_id, node)
+  App --> Researcher : box turns grey; parameters editable
+end
+
+== Record a metric (steps 2-3) ==
+Researcher -> App : choose template "Classification", enter accuracy = 0.93
+App -> Service : set_result_template(project_id, node_id, "Classification")
+Service -> Service : templates() contains the name?\n(else ValidationError, 2a)
+Service -> Node : set_result_template("Classification")
+App -> Service : record_metric(project_id, node_id, "accuracy", "0.93")
+Service -> Node : record_metric("accuracy", "0.93")
+Node -> Node : _require_results_editable()
+alt status != IN_PROGRESS (3c / 3d)
+  Node --> App : raise EditNotAllowedError  [G3]
+  App --> Researcher : "press Start (or Reopen) first"
+else value is not a finite number (3b)
+  Node --> App : raise ValidationError  (INV-11)
+else ok
+  Node -> Node : results["accuracy"] = 0.93
+  Service -> Repo : save_node(project_id, node)
+end
+
+== Complete (step 7) ==
+Researcher -> App : press Complete
+App -> Service : complete_experiment(project_id, node_id)
+Service -> Graph : get(node_id)
+Service -> Node : complete()
+Node -> Node : _require_source("complete", IN_PROGRESS)
+alt results empty (7e)
+  Node --> App : raise MissingResultsError  [G1]
+  App --> Researcher : "record at least one metric"; stays IN_PROGRESS
+else
+  Node -> Node : _transition(COMPLETED)
+  Node -> Node : executed_at = now()
+  Service -> Repo : save_node(project_id, node)
+  App --> Researcher : box turns green
+end
+
+== Edit a parameter of the COMPLETED node (1b) ==
+Researcher -> App : change lr
+App -> Service : set_parameter(project_id, node_id, "lr", "0.01")
+Service -> Node : set_parameter("lr", 0.01)
+Node -> Node : _require_parameters_editable()
+Node --> App : raise EditNotAllowedError  [G2]
+App --> Researcher : "reopen it, or branch to try new parameters"
+
+== Reopen to correct a result (7b) ==
+Researcher -> App : press Reopen
+App -> Service : reopen_experiment(project_id, node_id)
+Service -> Node : reopen()
+Node -> Node : _require_source("reopen", COMPLETED, ABANDONED)
+Node -> Node : _transition(IN_PROGRESS)
+note right : results and executed_at are kept;\ncompleting again sets a new executed_at
+Service -> Repo : save_node(project_id, node)
+App --> Researcher : box turns amber; metrics editable again
+
+== Abandon (7a) ==
+Researcher -> App : press Abandon
+App -> Service : abandon_experiment(project_id, node_id)
+Service -> Node : abandon()
+Node -> Node : _require_source("abandon", PLANNED, IN_PROGRESS, COMPLETED)
+Node -> Node : _transition(ABANDONED)
+Service -> Repo : save_node(project_id, node)
+App --> Researcher : box turns red; results kept
+@enduml
+
+@startuml SD-04_link_parent
+title SD-04 - UC-02 B/C Link / Unlink Parent with cycle check (G5)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant ":ExperimentGraph" as Graph
+participant "child\n:ExperimentNode" as Child
+participant "parent\n:ExperimentNode" as Parent
+participant ":NodeStorageRepository" as Repo
+
+== Link (B) ==
+Researcher -> App : Add parent (pick parent_id) on the child
+App -> Service : link_parent(project_id, child_id, parent_id)
+Service -> Graph : link(parent_id, child_id)
+Graph -> Graph : get(parent_id); get(child_id)
+alt either id unknown, e.g. an experiment of another project (B1a)
+  Graph --> App : raise NodeNotFoundError
+end
+Graph -> Graph : _find_path(child_id, parent_id)
+note right : follows child_ids down from the child;\na path means the parent is the child itself\nor one of its descendants
+alt path found, including parent_id == child_id (B2a / B2b)
+  Graph --> App : raise CycleDetectedError(path)  [G5]
+  App --> Researcher : ui.notify("cycle: A -> B -> C -> A"); graph unchanged
+else parent_id already a parent (B3a)
+  Graph --> Service : nothing to do
+else
+  Graph -> Child : link_parent(parent_id)
+  Graph -> Parent : link_child(child_id)
+  Graph --> Service
+  Service -> Repo : save_node(project_id, child)
+  App --> Researcher : graph redrawn with the new arrow
+end
+
+== Unlink (C) ==
+Researcher -> App : unlink icon next to a parent
+App -> Service : unlink_parent(project_id, child_id, parent_id)
+Service -> Graph : unlink(parent_id, child_id)
+alt link does not exist (C2a)
+  Graph --> App : raise ValidationError
+else
+  Graph -> Child : unlink_parent(parent_id)
+  Graph -> Parent : unlink_child(child_id)
+  Service -> Repo : save_node(project_id, child)
+end
+@enduml
+
+@startuml SD-05_archive_delete
+title SD-05 - UC-05 Archive (children shown under the nearest visible ancestor) or Delete (children moved up)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant ":ExperimentGraph" as Graph
+participant "node\n:ExperimentNode" as Node
+participant "child\n:ExperimentNode" as Child
+participant "grandparent\n:ExperimentNode" as Parent
+participant ":NodeStorageRepository" as Repo
+participant "graph_view" as View
+
+== Archive ==
+Researcher -> App : press Archive
+App -> Service : archive_experiment(project_id, node_id)
+Service -> Graph : get(node_id)
+Service -> Node : archive()
+Service -> Repo : save_node(project_id, node)
+note right : only archived: true changes;\nthe stored lineage is untouched (INV-14)
+App -> Service : list_experiments(project_id, include_archived=False)
+App -> Service : edges(project_id, include_archived=False)
+Service -> Graph : visible_edges()
+note right : each visible node -> its nearest non-archived\nancestors, also through chains of archived nodes;\nthe child of an archived root becomes a root
+Graph --> Service : visible edges
+App -> View : build_mermaid(nodes, edges, ...)
+App --> Researcher : node hidden; its children drawn under its parent
+
+== Show archived (Show Archived Lineage) ==
+Researcher -> App : switch "Show archived" on
+App -> Service : edges(project_id, include_archived=True)
+Service -> Graph : edges()
+App --> Researcher : real lineage, archived node with a dashed border
+
+== Delete ==
+Researcher -> App : press Delete
+App --> Researcher : confirmation ("N children will be moved to <parents>")
+Researcher -> App : confirm
+App -> Service : delete_experiment(project_id, node_id)
+Service -> Graph : remove_node(node_id)
+Graph -> Graph : get(node_id)
+alt unknown id (3b)
+  Graph --> App : raise NodeNotFoundError
+end
+loop each child_id of the node
+  Graph -> Child : unlink_parent(node_id)
+  loop each parent of the node that is not yet a parent of the child
+    Graph -> Child : link_parent(grandparent_id)
+    Graph -> Parent : link_child(child_id)
+  end
+  note right : the child keeps its parameters,\nresults and status (INV-08)
+end
+loop each parent of the node
+  Graph -> Parent : unlink_child(node_id)
+end
+Graph --> Service : ids of the moved children
+Service -> Repo : delete_node(project_id, node_id)
+note right : removes nodes/<id>.md and attachments/<id>/ (PR-08)
+loop each moved child
+  Service -> Repo : save_node(project_id, child)
+end
+Service --> App : ids of the moved children
+App --> Researcher : "deleted exp_0002 - moved to exp_0001: exp_0005, exp_0006"
+@enduml
+
+@startuml SD-06_search
+title SD-06 - UC-06 Search Experiments ("status:completed best:precision")
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant "SearchQuery" as Query
+participant "values" as Values
+participant ":Ranking" as Rank
+participant ":ExperimentGraph" as Graph
+participant ":GraphSearchEngine" as Engine
+participant ":Condition" as Cond
+participant "graph_view" as View
+
+Researcher -> App : type in the search bar
+App -> Service : parse_search(text)
+Service -> Query : parse(text)
+loop each term
+  alt "best:<m>" / "max:<m>" / "min:<m>"
+    Query -> Rank : lower_is_better(m)  (best: only, R2)
+    Query -> Rank ** : Ranking(metric, direction)
+  else "m.<name><op><value>" / "p.<name><op><value>"
+    Query -> Values : parse_scalar(value)
+    Query -> Cond ** : Condition(key, operator, value)
+  else "status:<s>"
+    Query -> Query : NodeStatus(s.upper())
+  else "archived:yes"
+    Query -> Query : include_archived = True
+  else any other word
+    Query -> Query : keywords += word.lower()
+  end
+end
+alt malformed term / unknown status / second ranking term (2a)
+  Query --> App : raise ValidationError
+  App --> Researcher : message under the search bar; previous result kept
+end
+Query --> Service : query
+Service --> App : query
+App -> Query : metric_names()
+App -> Service : search(project_id, text)
+Service -> Query : parse(text)
+Service -> Graph : search(query)
+Graph -> Engine : search(nodes(), query)
+loop each node
+  Engine -> Engine : matches(node, query)
+  Engine -> Cond : evaluate(node.results.get(key))\n/ evaluate(node.parameters.get(key))
+  note right : missing value or number vs text\n-> no match (3a / 3b)
+end
+opt query.ranking
+  Engine -> Engine : _best(matches, ranking)
+  note right : R1: keep the best numeric value;\nties kept, runs without the metric dropped
+end
+Engine --> Graph : matching nodes
+Graph --> Service : matching nodes
+Service --> App : matching nodes
+App -> Rank : describe()
+App -> View : build_mermaid(nodes, edges, selected_id,\nhighlight_ids=matches, label_metrics, match_note="★ highest precision")
+App --> Researcher : result list; matches with a thick border, others faded (4, 4a, 4b)
+@enduml
+
+@startuml SD-07_manage_projects
+title SD-07 - UC-04 Manage Projects (create, switch, archive, delete)
+skinparam shadowing false
+autonumber
+actor Researcher
+participant NotebookApp as App
+participant ":NotebookService" as Service
+participant ":Project" as Project
+participant ":NodeStorageRepository" as Repo
+
+== Create (steps 1-3) ==
+Researcher -> App : Project -> New project (name, description)
+App -> Service : create_project(name, description)
+Service -> Service : _new_project_id(name)
+note right : "Stock forecasting" -> "stock-forecasting"\n(-2, -3 ... added if taken)
+Service -> Project ** : Project(project_id, name, description=...)
+alt name empty (2a)
+  Project --> App : raise ValidationError
+end
+Service -> Service : _require_unique_name(name)
+alt name already used, ignoring case (2a)
+  Service --> App : raise ValidationError
+  App --> Researcher : ui.notify(error); dialog stays open
+end
+Service -> Repo : save_project(project)
+Service --> App : project
+App -> App : current project = project_id
+App --> Researcher : empty graph of the new project
+
+== Switch ==
+Researcher -> App : pick a project in the switcher
+App -> Service : list_experiments(project_id, include_archived)
+App -> Service : edges(project_id, include_archived)
+App --> Researcher : only that project's graph (INV-16)
+
+== Archive (1c) ==
+Researcher -> App : Project -> Archive project
+App -> Service : archive_project(project_id)
+Service -> Service : get_project(project_id)
+alt unknown id (2b)
+  Service --> App : raise ProjectNotFoundError
+end
+Service -> Project : archive()
+Service -> Repo : save_project(project)
+App -> Service : list_projects()
+App --> Researcher : next active project opens; the archived one is only under All projects
+
+== Delete (1e) ==
+Researcher -> App : Project -> Delete project (types the name)
+App -> App : typed name == project name? (else nothing, 2c)
+App -> Service : delete_project(project_id)
+Service -> Service : get_project(project_id)
+Service -> Repo : delete_project(project_id)
+note right : removes projects/<id>/ with every\nexperiment file and attachment (PR-08)
+App --> Researcher : "Deleted project ..."; another project opens
+@enduml

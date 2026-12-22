@@ -1,0 +1,68 @@
+@startuml 05_state_diagram
+' =====================================================================
+' 05 - State Diagram: ExperimentNode lifecycle (01_problem_brief.md section 6)
+' Implemented by NodeStatus.can_transition_to() and the ExperimentNode guards.
+' =====================================================================
+title ExperimentNode - Lifecycle (4 statuses, 6 guards, no final status)
+
+skinparam shadowing false
+skinparam state {
+  BackgroundColor<<planned>> #ECEFF1
+  BackgroundColor<<progress>> #FFE0B2
+  BackgroundColor<<completed>> #C8E6C9
+  BackgroundColor<<abandoned>> #FFCDD2
+}
+
+state "PLANNED" as PLANNED <<planned>> : invariant / no metric, no result table (INV-13)\nset_parameter(), remove_parameter(): allowed\nrecord_metric(), set_result_table(), set_result_template():\n    [G3] raise EditNotAllowedError
+state "IN_PROGRESS" as IN_PROGRESS <<progress>> : set_parameter(), remove_parameter(): allowed\nrecord_metric(), remove_metric(),\nset_result_table(), set_result_template(): allowed
+state "COMPLETED" as COMPLETED <<completed>> : invariant / at least one metric (INV-02)\nset_parameter(), remove_parameter(): [G2] raise EditNotAllowedError\nrecord_metric(), remove_metric(), set_result_table(),\nset_result_template(): [G3] raise EditNotAllowedError\nbranch_child(): allowed (try new parameters without reopening)
+state "ABANDONED" as ABANDONED <<abandoned>> : set_parameter(), remove_parameter(): [G2] raise EditNotAllowedError\nrecord_metric(), ...: [G3] raise EditNotAllowedError\nresults recorded before abandoning are kept
+
+[*] --> PLANNED : ExperimentGraph.create_node()\n/ ExperimentGraph.branch()
+
+PLANNED --> IN_PROGRESS : start()
+PLANNED --> ABANDONED : abandon()
+
+IN_PROGRESS --> COMPLETED : complete()\n[G1: len(results) >= 1]\n/ executed_at = now()
+IN_PROGRESS --> PLANNED : replan()\n[G6: no metric and no result table]\n/ result_template = None
+IN_PROGRESS --> ABANDONED : abandon()
+IN_PROGRESS --> IN_PROGRESS : complete() [G1 fails]\n/ raise MissingResultsError\n--\nreplan() [G6 fails]\n/ raise InvalidTransitionError
+
+COMPLETED --> IN_PROGRESS : reopen()\n/ results and executed_at kept
+COMPLETED --> ABANDONED : abandon()
+
+ABANDONED --> IN_PROGRESS : reopen()\n/ results kept
+ABANDONED --> PLANNED : replan()\n[G6: no metric and no result table]\n/ result_template = None
+ABANDONED --> ABANDONED : replan() [G6 fails]\n/ raise InvalidTransitionError
+
+note left of PLANNED
+  Always allowed in every status (INV-06):
+  rename(), set_notes(), set_result_notes(),
+  add_attachment(), remove_attachment(),
+  archive(), unarchive(), branch_child()
+  Archive is a flag, not a status: it never
+  changes the status.
+end note
+
+note bottom of COMPLETED
+  No final status: every status can be left again.
+  COMPLETED -> PLANNED takes two steps on purpose:
+  reopen(), remove the results, replan().
+end note
+
+legend bottom
+  |= Guard |= Rule |= Exception |
+  | G1 | complete() requires at least one recorded metric | MissingResultsError |
+  | G2 | parameters editable only in PLANNED and IN_PROGRESS | EditNotAllowedError |
+  | G3 | metrics, result table and template editable only in IN_PROGRESS | EditNotAllowedError |
+  | G4 | only the moves drawn here are legal, e.g. complete() on PLANNED or replan() on COMPLETED | InvalidTransitionError |
+  | G5 | (graph level, ExperimentGraph.link) a parent must not be the child or one of its descendants | CycleDetectedError |
+  | G6 | replan() only while no metric and no result table is recorded | InvalidTransitionError |
+  Transition table (NodeStatus.can_transition_to):
+  PLANNED -> {IN_PROGRESS, ABANDONED};  IN_PROGRESS -> {COMPLETED, ABANDONED, PLANNED};
+  COMPLETED -> {IN_PROGRESS, ABANDONED};  ABANDONED -> {IN_PROGRESS, PLANNED}
+  Event source checks (G4): start() only from PLANNED; complete() only from IN_PROGRESS;
+  reopen() only from COMPLETED or ABANDONED; replan() only from IN_PROGRESS or ABANDONED;
+  abandon() from PLANNED, IN_PROGRESS or COMPLETED.
+endlegend
+@enduml
