@@ -1,0 +1,4 @@
+latex2mathml==3.81.1
+nicegui==4.2.0
+pytest==9.2.0
+PyYAML==6.0.5
