@@ -32,6 +32,12 @@ test run.
 | 3 | domain code and tests against the frozen diagrams, plus uml_audit, tc_audit and mutation_check | tag m3-domain-verified |
 | 4 | NiceGUI app, the two UI tests, demo data, this report | tag m4-final-submission |
 
+Before this repository, we built a code-first prototype of the notebook in a separate repository with the help
+of an AI coding agent (Claude Code), to learn what the researchers needed. This repository then followed the
+phases: the Phase 1 documents were written by hand. In Phases 3 and 4 the prototype's code (domain, tests, UI and
+demo data) was adapted to the frozen diagrams rather than written from scratch, and uml_audit, tc_audit and
+mutation_check then checked it against the design.
+
 The handout asks for an OpenCode PLAN mode audit. We had no OpenCode, so the same prompt ran in Claude Code plan
 mode, which also cannot change files. The prompt and full results are in design/consistency_audit.md.
 
