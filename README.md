@@ -165,3 +165,12 @@ Type these into the search bar:
 
 Every file can be opened and read in a text editor. Only the parent links are stored; the child links are
 rebuilt when the notebook is loaded.
+
+# Group 6:
+| Name | Student ID |
+|---|---|
+| Kevin Giovani Tanoto | M11421806 |
+| I Wayan Kintara Anggara Putra | M11401818 |
+| Rubens Juristanto | M11502804 |
+| Ahmad Rifqi Fadlurahman | M11402804 |
+| Petrajoy Davidson | M11502803 |
